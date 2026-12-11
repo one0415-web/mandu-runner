@@ -1,5 +1,5 @@
 /* 만두 러너 서비스 워커 — 한 번 열면 오프라인에서도 실행 */
-const CACHE = 'mandu-runner-v2';
+const CACHE = 'mandu-runner-v3';
 const ASSETS = [
   './',
   './index.html',

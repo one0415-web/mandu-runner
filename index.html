@@ -153,6 +153,8 @@
   }
 
   // ---------- 상태 ----------
+  var APP_VERSION = 'v3';
+
   var state = {
     mode: 'ready',     // ready | play | over | pause
     score: 0,
@@ -845,6 +847,9 @@
     ctx.fill();
     ctx.restore();
     text('SPEED', gx, gy + 26, { size: 13, color: 'rgba(255,255,255,0.45)', mono: true });
+
+    // 버전 표시 (업데이트 확인용)
+    text(APP_VERSION, 26, H - 16, { size: 12, color: 'rgba(255,255,255,0.32)', mono: true });
   }
 
   function drawReady() {
