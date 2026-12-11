@@ -1,5 +1,5 @@
 /* 만두 러너 서비스 워커 — 한 번 열면 오프라인에서도 실행 */
-const CACHE = 'mandu-runner-v1';
+const CACHE = 'mandu-runner-v2';
 const ASSETS = [
   './',
   './index.html',
@@ -31,10 +31,10 @@ self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
 
-  // 페이지 이동 요청: 캐시 우선, 없으면 네트워크
+  // 페이지 이동 요청: 항상 네트워크에서 새 HTML을 받아온다 (업데이트 즉시 반영)
   if (req.mode === 'navigate') {
     e.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-store' })
         .then((res) => {
           const copy = res.clone();
           caches.open(CACHE).then((c) => c.put('./index.html', copy)).catch(() => {});
