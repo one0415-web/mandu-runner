@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="theme-color" content="#08040f">
-<meta name="description" content="만두가 네온 장애물을 피해 달리는 끝없는 아케이드 게임">
+<meta name="description" content="만두가 네온 장애물과 벽을 돌파하는 10판 러너 게임">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png" sizes="192x192">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -43,6 +43,25 @@
   var JUMP_V = -1010;
   var MAX_JUMPS = 2;
 
+  // ---------- 판(스테이지) 설정 ----------
+  // 갈수록 빨라지고, 장애물이 촘촘해지고, 벽(파워로만 부술 수 있음)이 늘어난다.
+  var TOTAL_STAGES = 10;
+  var STAGE_CFG = [
+    { goal:  450, speed0: 402, speedMax:  680, accel: 13, gapMin: 1.00, gapMax: 1.60, wall: 0, powerEvery: 11, tall: 0.7 },
+    { goal:  700, speed0: 422, speedMax:  720, accel: 14, gapMin: 0.95, gapMax: 1.52, wall: 0, powerEvery: 11, tall: 0.8 },
+    { goal:  980, speed0: 444, speedMax:  760, accel: 15, gapMin: 0.90, gapMax: 1.45, wall: 2, powerEvery: 13, tall: 0.9 },
+    { goal: 1280, speed0: 466, speedMax:  800, accel: 16, gapMin: 0.86, gapMax: 1.38, wall: 2, powerEvery: 13, tall: 1.0 },
+    { goal: 1600, speed0: 490, speedMax:  845, accel: 17, gapMin: 0.82, gapMax: 1.32, wall: 3, powerEvery: 15, tall: 1.1 },
+    { goal: 1950, speed0: 516, speedMax:  890, accel: 18, gapMin: 0.78, gapMax: 1.26, wall: 3, powerEvery: 15, tall: 1.2 },
+    { goal: 2330, speed0: 544, speedMax:  935, accel: 19, gapMin: 0.74, gapMax: 1.20, wall: 4, powerEvery: 17, tall: 1.3 },
+    { goal: 2740, speed0: 574, speedMax:  980, accel: 20, gapMin: 0.70, gapMax: 1.14, wall: 4, powerEvery: 17, tall: 1.4 },
+    { goal: 3180, speed0: 606, speedMax: 1025, accel: 21, gapMin: 0.66, gapMax: 1.08, wall: 5, powerEvery: 19, tall: 1.5 },
+    { goal: 3650, speed0: 640, speedMax: 1070, accel: 22, gapMin: 0.62, gapMax: 1.02, wall: 6, powerEvery: 19, tall: 1.6 }
+  ];
+
+  var SMASH_TIME = 8;      // 파워 지속 시간(초)
+  var WALL_H = 470;        // 벽 높이 (2단 점프로도 못 넘음)
+
   var view = { s: 1, ox: 0, oy: 0 };
   var skyGrad = null, groundGrad = null, sunGrad = null;
 
@@ -58,6 +77,9 @@
     view.s = s * dpr;
     view.ox = (cw - W * s) / 2 * dpr;
     view.oy = (ch - H * s) / 2 * dpr;
+    view.scale = s;
+    view.px = (cw - W * s) / 2;
+    view.py = (ch - H * s) / 2;
   }
 
   function makeGradients() {
@@ -82,6 +104,9 @@
   function rand(a, b) { return a + Math.random() * (b - a); }
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
   function lerp(a, b, t) { return a + (b - a) * t; }
+  function inRect(x, y, r) {
+    return !!r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+  }
 
   function roundRectPath(c, x, y, w, h, r) {
     r = Math.min(r, w / 2, h / 2);
@@ -143,7 +168,7 @@
     o.stop(t0 + dur + 0.02);
   }
 
-  // ---------- 최고 기록 ----------
+  // ---------- 최고 기록 / 진행도 ----------
   var BEST_KEY = 'manduRunnerBest';
   function loadBest() {
     try { return Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { return 0; }
@@ -152,14 +177,39 @@
     try { localStorage.setItem(BEST_KEY, String(Math.floor(v))); } catch (e) {}
   }
 
+  var PROG_KEY = 'manduRunnerProgress';
+  function loadProgress() {
+    try {
+      var o = JSON.parse(localStorage.getItem(PROG_KEY));
+      if (o && typeof o.cleared === 'number') {
+        return { cleared: clamp(Math.round(o.cleared), 0, TOTAL_STAGES) };
+      }
+    } catch (e) {}
+    return { cleared: 0 };
+  }
+  function saveProgress() {
+    try { localStorage.setItem(PROG_KEY, JSON.stringify(progress)); } catch (e) {}
+  }
+  // 가장 멀리 깬 판에서 시작 (기록 없으면 1판)
+  function startStageIndex() {
+    return clamp(progress.cleared - 1, 0, TOTAL_STAGES - 1);
+  }
+  // 이번 판까지 열 수 있다: 깬 판들 + 바로 다음 도전 판
+  function maxUnlockedIndex() {
+    return clamp(progress.cleared, 0, TOTAL_STAGES - 1);
+  }
+
   // ---------- 상태 ----------
-  var APP_VERSION = 'v3';
+  var APP_VERSION = 'v4';
+
+  var progress = loadProgress();
+  var stageIndex = startStageIndex();
 
   var state = {
-    mode: 'ready',     // ready | play | over | pause
+    mode: 'ready',     // ready | play | over | pause | clear
     score: 0,
     best: loadBest(),
-    speed: 400,
+    speed: STAGE_CFG[stageIndex].speed0,
     elapsed: 0,
     t: 0,
     shake: 0,
@@ -167,6 +217,8 @@
     muted: false,
     cooldown: 0,
     milestone: 0,
+    coins: 0,
+    smash: 0,
     scroll: { far: 0, mid: 0, near: 0, ground: 0, cloud: 0 }
   };
 
@@ -178,13 +230,17 @@
 
   var obstacles = [];
   var coins = [];
+  var powers = [];
   var particles = [];
   var popups = [];
   var clouds = [];
 
+  var wallPlan = [];        // 벽이 나올 점수 지점
+  var powerTimer = 0;       // 다음 파워 등장까지
   var spawnTimer = 0;
   var coinTimer = 0;
   var heldJump = false;
+  var readyUI = { prev: null, next: null };
 
   // ---------- 초기화 ----------
   function makeClouds() {
@@ -200,8 +256,11 @@
   }
 
   function reset() {
+    var cfg = STAGE_CFG[stageIndex];
     state.score = 0;
-    state.speed = 400;
+    state.coins = 0;
+    state.smash = 0;
+    state.speed = cfg.speed0;
     state.elapsed = 0;
     state.shake = 0;
     state.flash = 0;
@@ -216,9 +275,17 @@
 
     obstacles.length = 0;
     coins.length = 0;
+    powers.length = 0;
     particles.length = 0;
     popups.length = 0;
 
+    // 벽 예약: 판 목표 지점을 고르게 나눈 위치에서 나온다
+    wallPlan.length = 0;
+    for (var i = 0; i < cfg.wall; i++) {
+      wallPlan.push(cfg.goal * (i + 1) / (cfg.wall + 1));
+    }
+
+    powerTimer = cfg.powerEvery;
     spawnTimer = 1.0;
     coinTimer = 1.6;
     lastSpawnTall = false;
@@ -228,6 +295,21 @@
   function start() {
     state.mode = 'play';
     state.t = 0;
+  }
+
+  function beginStage(i) {
+    stageIndex = clamp(i, 0, TOTAL_STAGES - 1);
+    reset();
+    start();
+  }
+
+  function changeStage(delta) {
+    if (state.mode !== 'ready') return;
+    var next = clamp(stageIndex + delta, 0, maxUnlockedIndex());
+    if (next === stageIndex) return;
+    stageIndex = next;
+    reset();
+    tone(560, 0.06, 'triangle', 0.04);
   }
 
   function jump() {
@@ -283,6 +365,7 @@
 
   function collectCoin(c) {
     state.score += 25;
+    state.coins++;
     tone(880, 0.08, 'triangle', 0.055);
     tone(1320, 0.10, 'triangle', 0.05, 1320, 0.07);
     popups.push({ x: c.x, y: c.y, text: '+25', life: 0.85, max: 0.85 });
@@ -294,6 +377,85 @@
         life: rand(0.25, 0.55), max: 0.55,
         r: rand(1.5, 4),
         c: 'rgba(255,214,102,1)'
+      });
+    }
+  }
+
+  // 파워(스매시) 획득 — 벽과 장애물을 부수고 달릴 수 있다
+  function collectPower(p) {
+    state.smash = SMASH_TIME;
+    state.flash = 0.20;
+    tone(520, 0.12, 'square', 0.06, 880);
+    tone(1040, 0.18, 'triangle', 0.055, 1560, 0.09);
+    popups.push({ x: p.x, y: p.y, text: 'SMASH!', life: 1.0, max: 1.0, big: true });
+    for (var i = 0; i < 18; i++) {
+      var a = rand(0, Math.PI * 2), sp = rand(60, 260);
+      particles.push({
+        x: p.x, y: p.y,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+        life: rand(0.3, 0.6), max: 0.6,
+        r: rand(2, 5),
+        c: i % 2 === 0 ? 'rgba(255,190,90,1)' : 'rgba(255,244,200,1)'
+      });
+    }
+  }
+
+  // 스매시 상태로 벽/장애물을 부순다
+  function breakThing(o) {
+    var wall = o.kind === 'wall';
+    var gain = wall ? 120 : 40;
+    state.score += gain;
+    state.shake = wall ? 16 : 7;
+    state.flash = wall ? 0.22 : 0.08;
+    tone(wall ? 180 : 320, 0.16, 'sawtooth', 0.075, wall ? 70 : 140);
+    tone(1200, 0.10, 'square', 0.04, 1800, 0.03);
+    popups.push({
+      x: o.x + o.w / 2, y: GY - o.h - 10,
+      text: wall ? '벽 파괴! +120' : '+40',
+      life: 1.0, max: 1.0, big: wall
+    });
+    for (var i = 0; i < (wall ? 34 : 16); i++) {
+      var a = rand(0, Math.PI * 2), sp = rand(60, wall ? 420 : 260);
+      particles.push({
+        x: o.x + rand(0, o.w),
+        y: GY - rand(0, o.h),
+        vx: Math.cos(a) * sp - 60,
+        vy: Math.sin(a) * sp - 80,
+        life: rand(0.3, 0.8), max: 0.8,
+        r: rand(2, wall ? 7 : 5),
+        c: wall ? (i % 3 === 0 ? 'rgba(255,120,190,1)' : 'rgba(255,205,120,1)')
+                : 'rgba(150,240,255,1)'
+      });
+    }
+  }
+
+  function clearStage() {
+    if (state.mode !== 'play') return;
+    state.mode = 'clear';
+    state.cooldown = 0.55;
+    state.flash = 0.35;
+    state.shake = 9;
+
+    var n = stageIndex + 1;
+    if (progress.cleared < n) {
+      progress.cleared = n;
+      saveProgress();
+    }
+    var sc = Math.floor(state.score);
+    if (sc > state.best) { state.best = sc; saveBest(sc); }
+
+    tone(660, 0.12, 'triangle', 0.06);
+    tone(880, 0.12, 'triangle', 0.06, 880, 0.10);
+    tone(1320, 0.22, 'triangle', 0.06, 1320, 0.20);
+
+    for (var i = 0; i < 44; i++) {
+      var a = rand(0, Math.PI * 2), sp = rand(80, 480);
+      particles.push({
+        x: W / 2 + rand(-60, 60), y: H / 2 + rand(-40, 40),
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 140,
+        life: rand(0.5, 1.1), max: 1.1,
+        r: rand(2, 6),
+        c: ['rgba(255,214,102,1)', 'rgba(94,242,255,1)', 'rgba(255,120,190,1)'][i % 3]
       });
     }
   }
@@ -311,16 +473,17 @@
   function pickObstacle() {
     var pool = [];
     var i;
+    var tallMul = STAGE_CFG[stageIndex].tall;
     for (i = 0; i < OB_TYPES.length; i++) {
       // 키 큰 장애물이 연달아 나오지 않게
       if (lastSpawnTall && OB_TYPES[i].tall) continue;
       pool.push(OB_TYPES[i]);
     }
     var total = 0;
-    for (i = 0; i < pool.length; i++) total += pool[i].weight;
+    for (i = 0; i < pool.length; i++) total += pool[i].weight * (pool[i].tall ? tallMul : 1);
     var r = Math.random() * total;
     for (i = 0; i < pool.length; i++) {
-      r -= pool[i].weight;
+      r -= pool[i].weight * (pool[i].tall ? tallMul : 1);
       if (r <= 0) return pool[i];
     }
     return pool[0];
@@ -330,6 +493,7 @@
     var t = pickObstacle();
     lastSpawnTall = t.tall;
     var o = {
+      kind: 'ob',
       x: W + 60,
       w: t.w,
       h: t.h,
@@ -353,6 +517,28 @@
       x: W + 60,
       y: GY - rand(46, 78),
       r: 12,
+      seed: Math.random() * 6.28
+    });
+  }
+
+  // 벽 + 그 앞에 놓이는 파워: 잡으면 벽을 부수고 지나갈 수 있다
+  function spawnWallPair() {
+    spawnPower();
+    obstacles.push({
+      kind: 'wall',
+      x: W + 60 + state.speed * 1.05,
+      w: 30,
+      h: WALL_H,
+      seed: Math.random() * 10
+    });
+    tone(150, 0.20, 'sawtooth', 0.045, 88);
+  }
+
+  function spawnPower() {
+    powers.push({
+      x: W + 60,
+      y: GY - 80,
+      r: 24,
       seed: Math.random() * 6.28
     });
   }
@@ -408,9 +594,29 @@
     }
 
     // ------- 플레이 중 -------
+    var cfgNow = STAGE_CFG[stageIndex];
     state.elapsed += dt;
-    state.speed = Math.min(1020, 400 + state.elapsed * 16);
+    state.speed = Math.min(cfgNow.speedMax, cfgNow.speed0 + state.elapsed * cfgNow.accel);
     state.score += state.speed * dt * 0.1;
+
+    // 스매시 지속 + 달리는 동안 불꽃 꼬리
+    if (state.smash > 0) {
+      state.smash = Math.max(0, state.smash - dt);
+      if (Math.random() < 0.55) {
+        particles.push({
+          x: player.x + rand(6, player.w - 6),
+          y: player.y - rand(6, player.h),
+          vx: -state.speed * 0.55 + rand(-60, 20),
+          vy: rand(-40, 40),
+          life: rand(0.15, 0.4), max: 0.4,
+          r: rand(2, 5),
+          c: Math.random() < 0.5 ? 'rgba(255,190,90,0.95)' : 'rgba(255,250,215,0.95)'
+        });
+      }
+      if (state.smash === 0) {
+        popups.push({ x: player.x + player.w / 2, y: player.y - player.h - 16, text: '파워 끝', life: 0.7, max: 0.7 });
+      }
+    }
 
     var mile = Math.floor(state.score / 500);
     if (mile > state.milestone) {
@@ -449,8 +655,21 @@
     spawnTimer -= dt;
     if (spawnTimer <= 0) {
       spawnObstacle();
-      var f = Math.max(0.85, 1 - state.elapsed * 0.009);
-      spawnTimer = rand(1.05, 1.70) * f;
+      spawnTimer = rand(cfgNow.gapMin, cfgNow.gapMax);
+    }
+
+    // 예약된 벽: 바로 앞에 파워가 함께 나온다
+    while (wallPlan.length && state.score >= wallPlan[0]) {
+      wallPlan.shift();
+      spawnWallPair();
+      spawnTimer = Math.max(spawnTimer, 0.85);
+    }
+
+    // 가끔 파워가 굴러온다 (벽이 없는 판에서도 장애물을 부술 수 있음)
+    powerTimer -= dt;
+    if (powerTimer <= 0) {
+      spawnPower();
+      powerTimer = cfgNow.powerEvery * rand(0.85, 1.25);
     }
 
     coinTimer -= dt;
@@ -459,7 +678,7 @@
       coinTimer = rand(1.7, 3.2);
     }
 
-    // 장애물
+    // 장애물 / 벽
     var pr = { x: player.x + 8, y: player.y - player.h + 6,
                w: player.w - 16, h: player.h - 8 };
     for (var i = obstacles.length - 1; i >= 0; i--) {
@@ -470,8 +689,27 @@
 
       if (pr.x < o.x + o.w - 4 && pr.x + pr.w > o.x + 4 &&
           pr.y + pr.h > GY - o.h + 3) {
-        die();
-        return;
+        if (state.smash > 0) {
+          breakThing(o);
+          obstacles.splice(i, 1);
+        } else {
+          die();
+          return;
+        }
+      }
+    }
+
+    // 파워
+    for (var k = powers.length - 1; k >= 0; k--) {
+      var pw = powers[k];
+      pw.x -= state.speed * dt;
+      if (pw.x < -70) { powers.splice(k, 1); continue; }
+
+      var pdx = (player.x + player.w / 2) - pw.x;
+      var pdy = (player.y - player.h / 2) - pw.y;
+      if (Math.abs(pdx) < 54 && Math.abs(pdy) < 420) {
+        collectPower(pw);
+        powers.splice(k, 1);
       }
     }
 
@@ -491,6 +729,9 @@
 
     updateParticles(dt);
     updatePopups(dt);
+
+    // 목표 점수 도달 → 판 클리어
+    if (state.score >= cfgNow.goal) clearStage();
   }
 
   function updateParticles(dt) {
@@ -603,6 +844,7 @@
   }
 
   function drawObstacle(o) {
+    if (o.kind === 'wall') { drawWall(o); return; }
     var x = o.x, y = GY - o.h, w = o.w, h = o.h;
 
     ctx.save();
@@ -649,6 +891,135 @@
     ctx.beginPath();
     ctx.arc(c.x, y, c.r - 4.5, 0, Math.PI * 2);
     ctx.stroke();
+  }
+
+  function boltPath(c, cx, cy, s) {
+    c.beginPath();
+    c.moveTo(cx + s * 0.18, cy - s);
+    c.lineTo(cx - s * 0.44, cy + s * 0.14);
+    c.lineTo(cx - s * 0.06, cy + s * 0.14);
+    c.lineTo(cx - s * 0.18, cy + s);
+    c.lineTo(cx + s * 0.46, cy - s * 0.18);
+    c.lineTo(cx + s * 0.08, cy - s * 0.18);
+    c.closePath();
+  }
+
+  // 파워 아이템: 먹으면 잠시 벽과 장애물을 부수며 달린다
+  function drawPower(p) {
+    var bob = Math.sin(state.t * 3.2 + p.seed) * 5;
+    var y = p.y + bob;
+    var pulse = 0.75 + Math.sin(state.t * 6 + p.seed) * 0.25;
+
+    ctx.save();
+    ctx.globalAlpha = 0.28 * pulse;
+    ctx.fillStyle = '#ffb347';
+    ctx.beginPath();
+    ctx.arc(p.x, y, p.r + 15 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // 아래로 내려오는 빛기둥 (지나가면 자동으로 먹는다)
+    var beam = ctx.createLinearGradient(0, y, 0, GY);
+    beam.addColorStop(0, 'rgba(255,190,90,0.30)');
+    beam.addColorStop(1, 'rgba(255,190,90,0)');
+    ctx.save();
+    ctx.globalAlpha = 0.55 * pulse;
+    ctx.fillStyle = beam;
+    ctx.fillRect(p.x - 18, y, 36, GY - y);
+    ctx.restore();
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,180,70,0.95)';
+    ctx.shadowBlur = 22;
+    var g = ctx.createRadialGradient(p.x - 5, y - 6, 2, p.x, y, p.r + 2);
+    g.addColorStop(0, '#fffdf0');
+    g.addColorStop(0.45, '#ffcf6b');
+    g.addColorStop(1, '#f08a1a');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(p.x, y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(p.x, y, p.r - 3.5, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.save();
+    ctx.fillStyle = '#7a3b00';
+    ctx.translate(p.x, y);
+    ctx.scale(0.86, 0.86);
+    boltPath(ctx, 0, 0, 15);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 벽: 점프로 못 넘고, 파워(스매시) 상태에서만 부술 수 있다
+  function drawWall(o) {
+    var x = o.x, y = GY - o.h, w = o.w, h = o.h;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,90,190,0.75)';
+    ctx.shadowBlur = 24;
+    ctx.fillStyle = '#2a0a33';
+    roundRectPath(ctx, x, y, w, h, 5);
+    ctx.fill();
+    ctx.strokeStyle = '#ff5abe';
+    ctx.lineWidth = 3;
+    roundRectPath(ctx, x, y, w, h, 5);
+    ctx.stroke();
+    ctx.restore();
+
+    // 위험 스트라이프
+    ctx.save();
+    roundRectPath(ctx, x + 4, y + 4, w - 8, h - 8, 4);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(255,90,190,0.15)';
+    for (var i = 0; i < h; i += 26) {
+      ctx.beginPath();
+      ctx.moveTo(x, y + i);
+      ctx.lineTo(x + w, y + i - w);
+      ctx.lineTo(x + w, y + i - w + 12);
+      ctx.lineTo(x, y + i + 12);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 번개 표시
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,220,120,0.9)';
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = '#ffd76a';
+    boltPath(ctx, x + w / 2, y + h * 0.5, 20);
+    ctx.fill();
+    ctx.restore();
+
+    // 바닥 경고등
+    ctx.fillStyle = 'rgba(255,90,190,0.9)';
+    ctx.fillRect(x - 6, GY - 4, w + 12, 4);
+  }
+
+  function drawSmashAura() {
+    if (state.smash <= 0 || state.mode !== 'play') return;
+    var cx = player.x + player.w / 2;
+    var cy = player.y - player.h / 2;
+    var pulse = 0.7 + Math.sin(state.t * 14) * 0.3;
+    var fade = clamp(state.smash / 1.2, 0, 1);
+
+    ctx.save();
+    ctx.globalAlpha = 0.5 * pulse * fade;
+    var g = ctx.createRadialGradient(cx, cy, 6, cx, cy, 66);
+    g.addColorStop(0, 'rgba(255,225,140,0.95)');
+    g.addColorStop(0.65, 'rgba(255,140,60,0.35)');
+    g.addColorStop(1, 'rgba(255,90,40,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 66, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   function drawShadow() {
@@ -824,63 +1195,295 @@
 
   // ---------- HUD ----------
   function drawHUD() {
-    // 점수
-    text(String(Math.floor(state.score)).padStart(4, '0'), W - 34, 56, {
+    var cfg = STAGE_CFG[stageIndex];
+
+    // 점수 / 최고 / 코인
+    text(String(Math.floor(state.score)).padStart(4, '0'), W - 34, 62, {
       size: 46, align: 'right', color: '#ffffff', mono: true,
       glow: 'rgba(255,95,158,0.75)', glowSize: 22
     });
-    text('BEST ' + Math.floor(state.best), W - 34, 94, {
+    text('BEST ' + Math.floor(state.best), W - 34, 100, {
       size: 17, align: 'right', color: 'rgba(255,255,255,0.62)', mono: true
+    });
+    // 코인 아이콘 + 개수
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,206,90,0.8)';
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = '#ffcf5c';
+    ctx.beginPath();
+    ctx.arc(W - 88, 130, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    text('× ' + state.coins, W - 74, 131, {
+      size: 16, color: 'rgba(255,232,180,0.9)', mono: true
+    });
+
+    // 판 표시
+    text('STAGE', 34, 30, {
+      size: 13, color: 'rgba(255,255,255,0.5)', mono: true
+    });
+    text((stageIndex + 1) + ' / ' + TOTAL_STAGES, 34, 56, {
+      size: 26, weight: '900', color: '#ffffff'
+    });
+    if (progress.cleared > stageIndex) {
+      text('✓ 클리어', 112, 57, { size: 13, color: '#7dffb0' });
+    }
+
+    // 목표 진행 바
+    var bw = 206, bx = 34, by = 80;
+    var ratio = clamp(state.score / cfg.goal, 0, 1);
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    roundRectPath(ctx, bx, by, bw, 9, 4.5);
+    ctx.fill();
+    var grd = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    grd.addColorStop(0, '#ff5f9e');
+    grd.addColorStop(1, '#ffcf5c');
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,120,170,0.75)';
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = grd;
+    roundRectPath(ctx, bx, by, Math.max(6, bw * ratio), 9, 4.5);
+    ctx.fill();
+    ctx.restore();
+    text('목표 ' + Math.floor(cfg.goal), bx + bw + 10, by + 5, {
+      size: 12, color: 'rgba(255,255,255,0.5)', mono: true
     });
 
     // 스피드 게이지
-    var gw = 150, gx = 34, gy = 44;
+    var gw = 150, gx = 34, gy = 108;
     ctx.fillStyle = 'rgba(255,255,255,0.12)';
     roundRectPath(ctx, gx, gy, gw, 8, 4);
     ctx.fill();
-    var ratio = clamp((state.speed - 400) / 620, 0, 1);
+    var sratio = clamp((state.speed - cfg.speed0) / Math.max(1, cfg.speedMax - cfg.speed0), 0, 1);
     ctx.fillStyle = '#5ef2ff';
     ctx.save();
     ctx.shadowColor = 'rgba(94,242,255,0.8)';
     ctx.shadowBlur = 12;
-    roundRectPath(ctx, gx, gy, Math.max(8, gw * ratio), 8, 4);
+    roundRectPath(ctx, gx, gy, Math.max(8, gw * sratio), 8, 4);
     ctx.fill();
     ctx.restore();
-    text('SPEED', gx, gy + 26, { size: 13, color: 'rgba(255,255,255,0.45)', mono: true });
+    text('SPEED', gx, gy + 24, { size: 12, color: 'rgba(255,255,255,0.45)', mono: true });
 
-    // 버전 표시 (업데이트 확인용)
-    text(APP_VERSION, 26, H - 16, { size: 12, color: 'rgba(255,255,255,0.32)', mono: true });
+    // 스매시 남은 시간
+    if (state.smash > 0) {
+      var sw = 190, sx = (W - sw) / 2, sy = H - 34;
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      roundRectPath(ctx, sx - 5, sy - 5, sw + 10, 20, 10);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.16)';
+      roundRectPath(ctx, sx, sy, sw, 10, 5);
+      ctx.fill();
+      ctx.save();
+      ctx.shadowColor = 'rgba(255,170,60,0.9)';
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = '#ffb347';
+      roundRectPath(ctx, sx, sy, Math.max(5, sw * (state.smash / SMASH_TIME)), 10, 5);
+      ctx.fill();
+      ctx.restore();
+      text('SMASH  ' + state.smash.toFixed(1) + 's', W / 2, sy + 24, {
+        size: 13, align: 'center', color: '#ffcf8a', mono: true, weight: '800'
+      });
+    }
+  }
+
+  // 버전 배지: 어떤 화면에서도 또렷하게 보이도록 마지막에 픽셀 기준으로 그린다
+  // (게임 화면 왼쪽 아래 구석 — HUD 와 겹치지 않는 자리)
+  function drawVersionBadge() {
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+    var bw = 64 * dpr, bh = 26 * dpr, m = 10 * dpr;
+    var bx = view.ox + m;
+    var by = view.oy + H * view.s - m - bh;
+
+    ctx.fillStyle = 'rgba(14,8,26,0.82)';
+    roundRectPath(ctx, bx, by, bw, bh, 13 * dpr);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,207,138,0.7)';
+    ctx.lineWidth = 1.5 * dpr;
+    roundRectPath(ctx, bx, by, bw, bh, 13 * dpr);
+    ctx.stroke();
+
+    ctx.font = '800 ' + (15 * dpr) + 'px "Consolas", ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffcf8a';
+    ctx.fillText(APP_VERSION, bx + bw / 2, by + bh / 2 + 1 * dpr);
+
+    ctx.restore();
+  }
+
+  function drawNavBtn(r, label, enabled) {
+    ctx.save();
+    if (enabled) {
+      ctx.shadowColor = 'rgba(94,242,255,0.35)';
+      ctx.shadowBlur = 14;
+    }
+    ctx.fillStyle = enabled ? 'rgba(24,12,46,0.92)' : 'rgba(18,10,32,0.72)';
+    roundRectPath(ctx, r.x, r.y, r.w, r.h, 12);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = enabled ? 'rgba(94,242,255,0.7)' : 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 2;
+    roundRectPath(ctx, r.x, r.y, r.w, r.h, 12);
+    ctx.stroke();
+
+    text(label, r.x + r.w / 2, r.y + r.h / 2 + 1, {
+      size: 17, align: 'center', weight: '800',
+      color: enabled ? '#d9fbff' : 'rgba(255,255,255,0.22)'
+    });
   }
 
   function drawReady() {
-    ctx.fillStyle = 'rgba(10,4,22,0.35)';
+    ctx.fillStyle = 'rgba(10,4,22,0.42)';
     ctx.fillRect(0, 0, W, H);
 
-    text('만두 러너', W / 2, 168, {
-      size: 76, align: 'center', color: '#fff6e6',
-      glow: 'rgba(255,120,170,0.85)', glowSize: 34
+    var cfg = STAGE_CFG[stageIndex];
+
+    text('만두 러너', W / 2, 126, {
+      size: 72, align: 'center', color: '#fff6e6',
+      glow: 'rgba(255,120,170,0.85)', glowSize: 32
     });
-    text('MAN DU  R U N N E R', W / 2, 214, {
+    text('MAN DU  R U N N E R', W / 2, 170, {
       size: 16, align: 'center', color: 'rgba(255,255,255,0.55)', mono: true
     });
+
+    text('STAGE ' + (stageIndex + 1) + ' / ' + TOTAL_STAGES, W / 2, 234, {
+      size: 34, align: 'center', weight: '900', color: '#fff6e6',
+      glow: 'rgba(255,140,170,0.6)', glowSize: 16
+    });
+
+    // 판 점: 깬 판은 채움, 지금 판은 테두리, 아직 잠긴 판은 흐리게
+    var dotY = 272, gapD = 26;
+    var startX = W / 2 - ((TOTAL_STAGES - 1) * gapD) / 2;
+    var maxUnlocked = maxUnlockedIndex();
+    for (var i = 0; i < TOTAL_STAGES; i++) {
+      var cleared = progress.cleared > i;
+      var cur = i === stageIndex;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(startX + i * gapD, dotY, cur ? 8 : 6, 0, Math.PI * 2);
+      if (cleared) {
+        ctx.fillStyle = '#ffcf5c';
+        ctx.fill();
+      } else if (cur) {
+        ctx.fillStyle = 'rgba(255,255,255,0.2)';
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      } else if (i <= maxUnlocked) {
+        ctx.fillStyle = 'rgba(255,255,255,0.32)';
+        ctx.fill();
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.12)';
+        ctx.fill();
+      }
+      ctx.restore();
+      if (cur) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(255,207,92,0.85)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(startX + i * gapD, dotY, 13, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    var wallTxt = cfg.wall > 0 ? ('벽 ' + cfg.wall + '개 · 파워로 부수기') : '벽 없음';
+    text('목표 ' + cfg.goal + '점  ·  ' + wallTxt, W / 2, 312, {
+      size: 17, align: 'center', color: 'rgba(255,255,255,0.68)'
+    });
+
+    // 판 이동 버튼
+    var bw = 150, bh = 46, by = 346;
+    var prevR = { x: W / 2 - bw - 12, y: by, w: bw, h: bh };
+    var nextR = { x: W / 2 + 12, y: by, w: bw, h: bh };
+    readyUI.prev = prevR;
+    readyUI.next = nextR;
+    drawNavBtn(prevR, '◀ 이전 판', stageIndex > 0);
+    drawNavBtn(nextR, '다음 판 ▶', stageIndex < maxUnlocked);
 
     var pulse = 0.65 + Math.sin(state.t * 3.4) * 0.35;
     ctx.save();
     ctx.globalAlpha = pulse;
-    text('탭  또는  스페이스로 점프', W / 2, 322, {
-      size: 27, align: 'center', color: '#ffffff'
+    text('탭  또는  스페이스로 시작', W / 2, 436, {
+      size: 26, align: 'center', color: '#ffffff'
     });
     ctx.restore();
 
-    text('공중에서 한 번 더 점프할 수 있어요', W / 2, 364, {
-      size: 18, align: 'center', color: 'rgba(255,255,255,0.62)'
+    text('공중에서 한 번 더 점프 · 파워를 먹으면 벽을 부술 수 있어요', W / 2, 474, {
+      size: 15, align: 'center', color: 'rgba(255,255,255,0.55)'
     });
 
     if (state.best > 0) {
-      text('최고 기록  ' + Math.floor(state.best), W / 2, 412, {
-        size: 20, align: 'center', color: '#ffcf5c', mono: true
+      text('최고 기록  ' + Math.floor(state.best), W / 2, 510, {
+        size: 18, align: 'center', color: '#ffcf5c', mono: true
       });
     }
+  }
+
+  function drawClear() {
+    ctx.fillStyle = 'rgba(8,3,16,0.62)';
+    ctx.fillRect(0, 0, W, H);
+
+    var final = stageIndex >= TOTAL_STAGES - 1;
+    var pw = 520, ph = 306;
+    var px = (W - pw) / 2, py = 112;
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,206,90,0.5)';
+    ctx.shadowBlur = 42;
+    ctx.fillStyle = 'rgba(26,12,42,0.94)';
+    roundRectPath(ctx, px, py, pw, ph, 22);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.strokeStyle = 'rgba(255,206,90,0.8)';
+    ctx.lineWidth = 2.5;
+    roundRectPath(ctx, px, py, pw, ph, 22);
+    ctx.stroke();
+
+    text(final ? 'ALL CLEAR!' : 'STAGE ' + (stageIndex + 1) + ' 클리어!', W / 2, py + 56, {
+      size: final ? 46 : 42, align: 'center', color: '#ffe9a8',
+      glow: 'rgba(255,200,80,0.85)', glowSize: 22, weight: '900'
+    });
+
+    text('SCORE', W / 2 - 100, py + 112, {
+      size: 14, align: 'center', color: 'rgba(255,255,255,0.5)', mono: true
+    });
+    text(String(Math.floor(state.score)), W / 2 - 100, py + 148, {
+      size: 40, align: 'center', color: '#ffffff', mono: true
+    });
+
+    text('COIN', W / 2 + 100, py + 112, {
+      size: 14, align: 'center', color: 'rgba(255,255,255,0.5)', mono: true
+    });
+    text(String(state.coins), W / 2 + 100, py + 148, {
+      size: 40, align: 'center', color: '#ffcf5c', mono: true
+    });
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(W / 2, py + 98);
+    ctx.lineTo(W / 2, py + 166);
+    ctx.stroke();
+
+    text(final ? '10판을 모두 클리어했어요!' : '다음 판은 더 빠르고 벽이 더 많아요', W / 2, py + 202, {
+      size: 17, align: 'center', color: 'rgba(255,255,255,0.66)'
+    });
+
+    var pulse = state.cooldown > 0 ? 0.3 : 0.6 + Math.sin(state.t * 3.4) * 0.4;
+    ctx.save();
+    ctx.globalAlpha = pulse;
+    text('탭 / 스페이스로 ' + (final ? '계속' : '다음 판'), W / 2, py + 252, {
+      size: 22, align: 'center', color: '#ffffff'
+    });
+    ctx.restore();
   }
 
   function drawOver() {
@@ -903,28 +1506,32 @@
     roundRectPath(ctx, px, py, pw, ph, 22);
     ctx.stroke();
 
-    text('게임 오버', W / 2, py + 52, {
+    text('게임 오버', W / 2, py + 48, {
       size: 40, align: 'center', color: '#ffd0e2',
       glow: 'rgba(255,95,158,0.8)', glowSize: 20
     });
 
-    text('SCORE', W / 2 - 96, py + 108, { size: 14, align: 'center', color: 'rgba(255,255,255,0.5)', mono: true });
-    text(String(Math.floor(state.score)), W / 2 - 96, py + 142, { size: 40, align: 'center', color: '#fff', mono: true });
+    text('STAGE ' + (stageIndex + 1) + ' / ' + TOTAL_STAGES + '  ·  다시 도전', W / 2, py + 84, {
+      size: 15, align: 'center', color: 'rgba(255,255,255,0.55)'
+    });
 
-    text('BEST', W / 2 + 96, py + 108, { size: 14, align: 'center', color: 'rgba(255,255,255,0.5)', mono: true });
-    text(String(Math.floor(state.best)), W / 2 + 96, py + 142, { size: 40, align: 'center', color: '#ffcf5c', mono: true });
+    text('SCORE', W / 2 - 96, py + 118, { size: 14, align: 'center', color: 'rgba(255,255,255,0.5)', mono: true });
+    text(String(Math.floor(state.score)), W / 2 - 96, py + 152, { size: 40, align: 'center', color: '#fff', mono: true });
+
+    text('BEST', W / 2 + 96, py + 118, { size: 14, align: 'center', color: 'rgba(255,255,255,0.5)', mono: true });
+    text(String(Math.floor(state.best)), W / 2 + 96, py + 152, { size: 40, align: 'center', color: '#ffcf5c', mono: true });
 
     ctx.strokeStyle = 'rgba(255,255,255,0.12)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(W / 2, py + 92);
-    ctx.lineTo(W / 2, py + 158);
+    ctx.moveTo(W / 2, py + 104);
+    ctx.lineTo(W / 2, py + 170);
     ctx.stroke();
 
     var pulse2 = state.cooldown > 0 ? 0.3 : 0.6 + Math.sin(state.t * 3.4) * 0.4;
     ctx.save();
     ctx.globalAlpha = pulse2;
-    text('탭 / 스페이스 로 다시 하기', W / 2, py + 214, {
+    text('탭 / 스페이스 로 다시 하기', W / 2, py + 218, {
       size: 21, align: 'center', color: '#ffffff'
     });
     ctx.restore();
@@ -956,8 +1563,10 @@
 
     var i;
     for (i = 0; i < coins.length; i++) drawCoin(coins[i]);
+    for (i = 0; i < powers.length; i++) drawPower(powers[i]);
     for (i = 0; i < obstacles.length; i++) drawObstacle(obstacles[i]);
 
+    drawSmashAura();
     drawShadow();
     drawPlayer();
     drawParticles();
@@ -978,10 +1587,13 @@
     if (state.mode === 'ready') drawReady();
     else if (state.mode === 'over') drawOver();
     else if (state.mode === 'pause') drawPause();
+    else if (state.mode === 'clear') drawClear();
+
+    drawVersionBadge();
   }
 
   // ---------- 입력 ----------
-  function press() {
+  function press(lx, ly) {
     initAudio();
 
     if (state.mode === 'pause') {
@@ -989,6 +1601,9 @@
       return;
     }
     if (state.mode === 'ready') {
+      // 판 이동 버튼
+      if (inRect(lx, ly, readyUI.prev)) { changeStage(-1); return; }
+      if (inRect(lx, ly, readyUI.next)) { changeStage(1); return; }
       reset();
       start();
       jump();
@@ -1001,7 +1616,27 @@
       jump();
       return;
     }
+    if (state.mode === 'clear') {
+      if (state.cooldown > 0) return;
+      if (stageIndex + 1 < TOTAL_STAGES) {
+        beginStage(stageIndex + 1);
+        jump();
+      } else {
+        state.mode = 'ready';
+        state.t = 0;
+        reset();
+      }
+      return;
+    }
     jump();
+  }
+
+  function pointerLoc(e) {
+    var s = view.scale || 1;
+    return {
+      x: (e.clientX - view.px) / s,
+      y: (e.clientY - view.py) / s
+    };
   }
 
   function release() {
@@ -1021,6 +1656,10 @@
       state.muted = !state.muted;
     } else if (e.code === 'KeyR') {
       if (state.mode === 'play' || state.mode === 'over') { reset(); start(); }
+    } else if (e.code === 'ArrowLeft') {
+      if (state.mode === 'ready') changeStage(-1);
+    } else if (e.code === 'ArrowRight') {
+      if (state.mode === 'ready') changeStage(1);
     }
   });
 
@@ -1031,7 +1670,8 @@
   window.addEventListener('pointerdown', function (e) {
     e.preventDefault();
     heldJump = true;
-    press();
+    var p = pointerLoc(e);
+    press(p.x, p.y);
   });
   window.addEventListener('pointerup', function (e) {
     e.preventDefault();
@@ -1073,6 +1713,39 @@
   });
 
   requestAnimationFrame(frame);
+
+  // 테스트용 노출 (배포에는 영향 없음)
+  window.__MANDU_RUNNER__ = {
+    state: state,
+    player: player,
+    obstacles: obstacles,
+    coins: coins,
+    powers: powers,
+    progress: progress,
+    stageCfg: STAGE_CFG,
+    totalStages: TOTAL_STAGES,
+    smashTime: SMASH_TIME,
+    stageIndex: function () { return stageIndex; },
+    beginStage: beginStage,
+    changeStage: changeStage,
+    clearStage: clearStage,
+    spawnWallPair: spawnWallPair,
+    spawnPower: spawnPower,
+    breakThing: breakThing,
+    collectPower: collectPower,
+    update: update,
+    render: render,
+    press: press,
+    jump: jump,
+    reset: reset,
+    start: start,
+    startStageIndex: startStageIndex,
+    maxUnlockedIndex: maxUnlockedIndex,
+    readyUI: function () { return readyUI; },
+    setScore: function (v) { state.score = v; },
+    setMode: function (m) { state.mode = m; },
+    view: view
+  };
 
   // 서비스 워커 등록 (http/https 에서만 — 오프라인 실행용)
   if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
